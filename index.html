@@ -18,7 +18,9 @@ button:disabled{opacity:.5}
 #tfs .on{border-color:var(--cyan);color:var(--cyan)}
 canvas{width:100%;height:380px;display:block;background:#0b111e;border:1px solid var(--line);border-radius:14px}
 #status{color:var(--muted);margin:6px 2px}
-#chat div{background:var(--panel);border-left:3px solid var(--cyan);border-radius:10px;padding:10px 12px;margin-bottom:8px;white-space:pre-line}
+#ask{width:100%;margin-bottom:8px;border-color:var(--cyan)}
+#chat div,#answers div{background:var(--panel);border-left:3px solid var(--cyan);border-radius:10px;padding:10px 12px;margin-bottom:8px;white-space:pre-line}
+#live{height:420px;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:8px}#back{width:100%;margin-bottom:8px}.credit{font-size:12px;margin:0 2px 8px}.credit a{color:var(--muted)}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -34,10 +36,13 @@ canvas{width:100%;height:380px;display:block;background:#0b111e;border:1px solid
 <section id="app" hidden>
 <select id="symbol"><option value="XAUUSD">Gold · XAUUSD</option><option>EURUSD</option><option>GBPUSD</option><option>BTCUSD</option></select>
 <div id="tfs"></div>
-<canvas id="c"></canvas>
-<div id="status"></div>
+<div id="livebox"><div id="live"></div><div class="credit"><a href="https://www.tradingview.com/" target="_blank" rel="noopener">Live chart by TradingView</a></div></div>
+<div id="scanbox" hidden><canvas id="c"></canvas><div id="status"></div><button id="back">Back to live chart</button></div>
 <button id="go">Analyse market</button>
 <div id="chat"></div>
+<input id="q" placeholder="Ask AI: analyse gold, why no trade?" maxlength="500">
+<button id="ask">Ask AI</button>
+<div id="answers"></div>
 <button id="out">Sign out</button>
 </section>
 <div id="msg" aria-live="polite"></div>
@@ -72,6 +77,29 @@ async function load(){
   }
   next["15m"]=group(next["5m"],9e5,3);next["4h"]=group(next["1h"],144e5,4);
   if(s===sym()){data=next;draw()}
+}
+const TV={XAUUSD:"OANDA:XAUUSD",EURUSD:"OANDA:EURUSD",GBPUSD:"OANDA:GBPUSD",BTCUSD:"BITSTAMP:BTCUSD"};
+function live(){
+  $("livebox").hidden=false;$("scanbox").hidden=true;
+  [...$("tfs").children].forEach(b=>b.className=b.textContent===tf?"on":"");
+  const box=document.createElement("div");box.className="tradingview-widget-container";box.style.height="100%";
+  const inner=document.createElement("div");inner.className="tradingview-widget-container__widget";inner.style.height="100%";
+  const sc=document.createElement("script");sc.src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";sc.async=true;
+  sc.textContent=JSON.stringify({autosize:true,symbol:TV[sym()],interval:{"1m":"1","5m":"5","15m":"15","1h":"60","4h":"240"}[tf],timezone:"Asia/Kolkata",theme:"dark",style:"1",locale:"en",hide_top_toolbar:true,allow_symbol_change:false});
+  box.append(inner,sc);$("live").replaceChildren(box);
+}
+function note(t){const d=document.createElement("div");d.textContent=t;$("answers").prepend(d)}
+async function ask(){
+  const question=$("q").value.trim();if(!question||busy)return;
+  $("ask").disabled=true;$("ask").textContent="Thinking…";
+  try{
+    const symbol=sym();
+    let r=await call("zentrix-ai",{body:{question,symbol}});
+    if(r.action==="analyse"){await $("go").onclick();r=await call("zentrix-ai",{body:{question,symbol,analysed:true}})}
+    if(r.action==="timeframe"&&TFS.includes(r.timeframe)){tf=r.timeframe;if($("scanbox").hidden)live();else draw()}
+    note("You: "+question+"\nAI: "+r.answer);$("q").value="";
+  }catch(e){note(e.message)}
+  $("ask").disabled=false;$("ask").textContent="Ask AI";
 }
 function marks(bars){
   const out=[];let hi=null,lo=null,trend=0;
@@ -119,7 +147,7 @@ function draw(){
   if(scan<v.length){const cx=x(start+scan),top=Math.max(20,y(v[scan].h)-6);g.fillStyle="#ffd166";g.beginPath();g.moveTo(cx,top);g.lineTo(cx-7,top-14);g.lineTo(cx+7,top-14);g.fill()}
   $("status").textContent="Last candle "+new Date(all[all.length-1].t).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})+" IST · Twelve Data, not your broker";
 }
-TFS.forEach(f=>{const b=document.createElement("button");b.textContent=f;b.onclick=()=>{if(!busy){tf=f;draw()}};$("tfs").appendChild(b)});
+TFS.forEach(f=>{const b=document.createElement("button");b.textContent=f;b.onclick=()=>{if(!busy){tf=f;if($("scanbox").hidden)live();else draw()}};$("tfs").appendChild(b)});
 
 async function refresh(){
   try{await call("zentrix-price-sync",{body:{symbol:sym()}})}catch(e){$("msg").textContent="Price update failed: "+e.message}
@@ -131,6 +159,7 @@ $("go").onclick=async()=>{
   try{
     try{await call("zentrix-news-sync",{method:"GET"})}catch(e){say("News update failed: "+e.message)}
     await refresh();
+    $("livebox").hidden=true;$("scanbox").hidden=false;
     for(const f of [...TFS].reverse()){
       tf=f;const n=Math.min(60,(data[f]||[]).length);
       if(!n){say(f+": no candles");continue}
@@ -155,7 +184,7 @@ $("go").onclick=async()=>{
   }catch(e){say("NO TRADE. The check failed: "+e.message)}
   scan=Infinity;draw();lock(false);
 };
-$("symbol").onchange=()=>{data={};plan=null;$("chat").textContent="";draw();refresh()};
+$("symbol").onchange=()=>{data={};plan=null;$("chat").textContent="";live();refresh()};
 async function auth(create){
   const cr={email:$("email").value.trim(),password:$("password").value};
   const {data:d,error}=create?await sb.auth.signUp(cr):await sb.auth.signInWithPassword(cr);
@@ -163,9 +192,11 @@ async function auth(create){
 }
 $("signin").onclick=()=>auth(false);$("signup").onclick=()=>auth(true);$("out").onclick=()=>sb.auth.signOut();
 let shown=false;
-sb.auth.onAuthStateChange((_e,s)=>{$("login").hidden=!!s;$("app").hidden=!s;if(s&&!shown)setTimeout(refresh,0);shown=!!s});
+sb.auth.onAuthStateChange((_e,s)=>{$("login").hidden=!!s;$("app").hidden=!s;if(s&&!shown)setTimeout(()=>{live();refresh()},0);shown=!!s});
 setInterval(()=>{if(shown&&!busy&&!document.hidden){plan=null;refresh()}},120000);
-addEventListener("resize",draw);
+$("ask").onclick=ask;$("q").onkeydown=e=>{if(e.key==="Enter")ask()};
+$("back").onclick=()=>{if(!busy)live()};
+addEventListener("resize",()=>{if(!$("scanbox").hidden)draw()});
 </script>
 </body>
 </html>
