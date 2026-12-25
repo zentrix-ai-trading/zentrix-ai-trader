@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZENTRIX AI</title>
+<style>
+:root{--bg:#070b14;--panel:#111a2b;--line:#25334d;--text:#eaf1ff;--muted:#8d9bb8;--cyan:#38e1d0}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(circle at 80% 0,#14284a,var(--bg) 55%) fixed var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:16px 12px}
+h1{margin:0 0 12px;font-size:22px;letter-spacing:.2em}h1 b{color:var(--cyan)}
+input,select,button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px}
+input,#login button,#go,select{width:100%;margin-bottom:8px}
+#go,#signin{background:var(--cyan);color:#04201d;border:0;font-weight:800}
+button:disabled{opacity:.5}
+#tfs{display:flex;gap:6px;margin-bottom:8px}#tfs button{flex:1;padding:8px 0}
+#tfs .on{border-color:var(--cyan);color:var(--cyan)}
+canvas{width:100%;height:380px;display:block;background:#0b111e;border:1px solid var(--line);border-radius:14px}
+#status{color:var(--muted);margin:6px 2px}
+#chat div{background:var(--panel);border-left:3px solid var(--cyan);border-radius:10px;padding:10px 12px;margin-bottom:8px;white-space:pre-line}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>ZENTRIX <b>AI</b></h1>
+<section id="login">
+<input id="email" type="email" placeholder="Email">
+<input id="password" type="password" placeholder="Password (8+ characters)">
+<button id="signin">Sign in</button>
+<button id="signup">Create account</button>
+</section>
+<section id="app" hidden>
+<select id="symbol"><option value="XAUUSD">Gold · XAUUSD</option><option>EURUSD</option><option>GBPUSD</option><option>BTCUSD</option></select>
+<div id="tfs"></div>
+<canvas id="c"></canvas>
+<div id="status"></div>
+<button id="go">Analyse market</button>
+<div id="chat"></div>
+<button id="out">Sign out</button>
+</section>
+<div id="msg" aria-live="polite"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const sb=supabase.createClient("https://aouelkzcedquhbfaqpiu.supabase.co","sb_publishable_Wxy9KfewkQP6-bbCLvtxDg_ZDAYbyXY");
+const $=id=>document.getElementById(id);
+const TFS=["1m","5m","15m","1h","4h"];
+let data={},tf="5m",plan=null,scan=Infinity,busy=false;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const sym=()=>$("symbol").value;
+function say(t){const d=document.createElement("div");d.textContent=t;$("chat").appendChild(d)}
+
+async function call(name,options){
+  const {data,error}=await sb.functions.invoke(name,options);
+  if(!error)return data;
+  let t=error.message;try{const b=await error.context.json();t=b.error||t}catch{}
+  throw new Error(t);
+}
+function group(bars,size,need){
+  const m=new Map();
+  bars.forEach(b=>{const k=Math.floor((b.t-1)/size);(m.get(k)||m.set(k,[]).get(k)).push(b)});
+  return [...m.values()].filter(g=>g.length===need).map(g=>({t:g[g.length-1].t,o:g[0].o,c:g[g.length-1].c,h:Math.max(...g.map(b=>b.h)),l:Math.min(...g.map(b=>b.l))}));
+}
+async function load(){
+  const s=sym(),next={};
+  for(const f of ["1m","5m","1h"]){
+    const {data:rows,error}=await sb.from("market_data").select("observed_at,open_price,high_price,low_price,close_price").eq("instrument_symbol",s).eq("timeframe",f).order("observed_at",{ascending:false}).limit(250);
+    if(error)throw error;
+    next[f]=rows.reverse().map(r=>({t:Date.parse(r.observed_at),o:+r.open_price,h:+r.high_price,l:+r.low_price,c:+r.close_price}));
+  }
+  next["15m"]=group(next["5m"],9e5,3);next["4h"]=group(next["1h"],144e5,4);
+  if(s===sym()){data=next;draw()}
+}
+function marks(bars){
+  const out=[];let hi=null,lo=null,trend=0;
+  bars.forEach((b,i)=>{
+    const p=i-2;
+    if(p>=2){const n=bars.slice(p-2,p+3);
+      if(n.every((x,j)=>j===2||x.h<bars[p].h))hi={i:p,v:bars[p].h};
+      if(n.every((x,j)=>j===2||x.l>bars[p].l))lo={i:p,v:bars[p].l};}
+    for(const [dir,s] of [[1,hi],[-1,lo]]){
+      if(!s||(b.c-s.v)*dir<=0)continue;
+      out.push({k:"break",i,from:s.i,v:s.v,dir,name:trend===-dir?"CHoCH":"BOS"});trend=dir;
+      for(let j=i-1;j>=s.i;j--)if((bars[j].c-bars[j].o)*dir<0){out.push({k:"OB",i,from:j,a:bars[j].l,z:bars[j].h,dir});break}
+      if(dir===1)hi=null;else lo=null;
+    }
+    if(i>1){const a=bars[i-2];
+      if(a.h<b.l)out.push({k:"FVG",i,from:i-2,a:a.h,z:b.l,dir:1});
+      if(a.l>b.h)out.push({k:"FVG",i,from:i-2,a:b.h,z:a.l,dir:-1});}
+  });
+  const open=m=>!bars.slice(m.i+1).some(b=>m.dir===1?b.l<=m.a:b.h>=m.z);
+  const pick=(k,n,f=()=>true)=>out.filter(m=>m.k===k&&f(m)).slice(-n);
+  return [...pick("break",3),...pick("OB",2,open),...pick("FVG",2,open)];
+}
+function draw(){
+  [...$("tfs").children].forEach(b=>b.className=b.textContent===tf?"on":"");
+  const c=$("c"),r=devicePixelRatio||1,W=c.clientWidth,H=c.clientHeight;
+  c.width=W*r;c.height=H*r;const g=c.getContext("2d");g.scale(r,r);g.font="11px system-ui";
+  const all=data[tf]||[];
+  if(!all.length){g.fillStyle="#8d9bb8";g.fillText("No candles yet",16,30);$("status").textContent="";return}
+  const start=Math.max(0,all.length-60),v=all.slice(start),ms=marks(all);
+  const lv=plan&&tf==="5m"?[plan.entry,plan.stop,plan.target]:[];
+  const max=Math.max(...v.map(b=>b.h),...lv),min=Math.min(...v.map(b=>b.l),...lv);
+  const w=(W-58)/v.length,x=i=>(i-start+.5)*w,y=p=>14+(max-p)/(max-min||1)*(H-28);
+  const line=(a,b,p,col,label)=>{g.strokeStyle=g.fillStyle=col;g.beginPath();g.moveTo(a,y(p));g.lineTo(b,y(p));g.stroke();g.fillText(label,Math.max(2,a),y(p)-3)};
+  const seen=start+Math.min(scan,v.length-1);
+  ms.filter(m=>m.i<=seen&&m.k!=="break").forEach(m=>{
+    const a=Math.max(0,x(m.from));g.fillStyle=m.dir===1?"rgba(56,225,208,.16)":"rgba(255,107,129,.16)";
+    g.fillRect(a,y(m.z),W-58-a,y(m.a)-y(m.z));g.fillStyle="#eaf1ff";g.fillText(m.k,a+2,y(m.z)+11)});
+  v.slice(0,scan===Infinity?v.length:v.length).forEach((b,n)=>{
+    const col=b.c>=b.o?"#38e1d0":"#ff6b81",cx=x(start+n);g.strokeStyle=g.fillStyle=col;
+    g.beginPath();g.moveTo(cx,y(b.h));g.lineTo(cx,y(b.l));g.stroke();
+    g.fillRect(cx-w*.35,y(Math.max(b.o,b.c)),w*.7,Math.max(1,Math.abs(y(b.o)-y(b.c))))});
+  ms.filter(m=>m.i<=seen&&m.k==="break"&&m.i>=start).forEach(m=>line(x(m.from),x(m.i),m.v,"#ffd166",m.name));
+  if(lv.length){line(0,W-58,plan.entry,"#eaf1ff","WATCH entry");line(0,W-58,plan.stop,"#ff6b81","Stop");line(0,W-58,plan.target,"#38e1d0","Target 1:3")}
+  [max,(max+min)/2,min].forEach(p=>{g.fillStyle="#8d9bb8";g.fillText(p.toFixed(p>100?2:5),W-55,y(p)+4)});
+  if(scan<v.length){const cx=x(start+scan),top=Math.max(20,y(v[scan].h)-6);g.fillStyle="#ffd166";g.beginPath();g.moveTo(cx,top);g.lineTo(cx-7,top-14);g.lineTo(cx+7,top-14);g.fill()}
+  $("status").textContent="Last candle "+new Date(all[all.length-1].t).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})+" IST · Twelve Data, not your broker";
+}
+TFS.forEach(f=>{const b=document.createElement("button");b.textContent=f;b.onclick=()=>{if(!busy){tf=f;draw()}};$("tfs").appendChild(b)});
+
+async function refresh(){
+  try{await call("zentrix-price-sync",{body:{symbol:sym()}})}catch(e){$("msg").textContent="Price update failed: "+e.message}
+  await load().catch(e=>$("msg").textContent=e.message);
+}
+function lock(on){busy=on;$("go").disabled=$("symbol").disabled=on}
+$("go").onclick=async()=>{
+  if(busy)return;lock(true);plan=null;$("chat").textContent="";$("msg").textContent="";
+  try{
+    try{await call("zentrix-news-sync",{method:"GET"})}catch(e){say("News update failed: "+e.message)}
+    await refresh();
+    for(const f of [...TFS].reverse()){
+      tf=f;const n=Math.min(60,(data[f]||[]).length);
+      if(!n){say(f+": no candles");continue}
+      for(scan=0;scan<n;scan++){draw();await wait(45)}
+      scan=Infinity;draw();
+      const ms=marks(data[f]),br=ms.filter(m=>m.k==="break").pop();
+      say(f+": "+(br?(br.dir===1?"bullish ":"bearish ")+br.name:"no structure break")+" · open order blocks "+ms.filter(m=>m.k==="OB").length+" · open FVGs "+ms.filter(m=>m.k==="FVG").length);
+      await wait(500);
+    }
+    const r=await call("zentrix-analyze",{body:{symbol:sym()}});
+    tf="5m";
+    let text=(r.decision==="WATCH"?"WATCH":"NO TRADE")+" · grade "+r.grade+" · "+r.score+"/100 (not a win chance)";
+    if(r.analysis.reason)text+="\n"+r.analysis.reason;
+    text+="\n"+r.checks.map(c=>(c.result==="pass"?"✓ ":c.result==="fail"?"✗ ":"? ")+c.label).join("\n");
+    const s=r.analysis.timeframes&&r.analysis.timeframes["5m"],ob=s&&s.orderBlock;
+    if(r.decision==="WATCH"&&ob){
+      const d=r.analysis.direction==="buy"?1:-1,entry=(ob.low+ob.high)/2,stop=d===1?ob.low:ob.high;
+      plan={entry,stop,target:entry+3*(entry-stop)};
+      text+="\n\nWATCH levels, not a confirmed trade. Check spread and lot size with your broker.";
+    }
+    say(text);
+  }catch(e){say("NO TRADE. The check failed: "+e.message)}
+  scan=Infinity;draw();lock(false);
+};
+$("symbol").onchange=()=>{data={};plan=null;$("chat").textContent="";draw();refresh()};
+async function auth(create){
+  const cr={email:$("email").value.trim(),password:$("password").value};
+  const {data:d,error}=create?await sb.auth.signUp(cr):await sb.auth.signInWithPassword(cr);
+  $("msg").textContent=error?error.message:create&&!d.session?"Tap the confirm link in your email, then sign in.":"";
+}
+$("signin").onclick=()=>auth(false);$("signup").onclick=()=>auth(true);$("out").onclick=()=>sb.auth.signOut();
+let shown=false;
+sb.auth.onAuthStateChange((_e,s)=>{$("login").hidden=!!s;$("app").hidden=!s;if(s&&!shown)setTimeout(refresh,0);shown=!!s});
+setInterval(()=>{if(shown&&!busy&&!document.hidden){plan=null;refresh()}},120000);
+addEventListener("resize",draw);
+</script>
+</body>
+</html>
